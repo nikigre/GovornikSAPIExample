@@ -1,0 +1,4 @@
+LIBRARY GovornikTTS
+EXPORTS
+    DllGetClassObject   PRIVATE
+    DllCanUnloadNow     PRIVATE

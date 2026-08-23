@@ -1,0 +1,7 @@
+# Build outputs
+build/
+*.obj
+*.exp
+*.lib
+*.dll
+*.exe
