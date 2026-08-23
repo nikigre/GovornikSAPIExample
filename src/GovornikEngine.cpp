@@ -36,7 +36,9 @@ public:
     CEngine() { InterlockedIncrement(&g_cObjects); }
     ~CEngine() { if (m_pToken) m_pToken->Release(); InterlockedDecrement(&g_cObjects); }
 
-    // --- IUnknown ---
+    // --- IUnknown: the base of every COM object. QueryInterface hands out the
+    //     interfaces we implement; AddRef/Release are reference counting (the
+    //     object deletes itself when the count hits zero). ---
     STDMETHOD(QueryInterface)(REFIID riid, void** ppv) override
     {
         if (!ppv) return E_POINTER;
@@ -75,7 +77,9 @@ public:
     // --- ISpTTSEngine ---
 
     // Tell SAPI our native audio format: 16 kHz, 16-bit, mono PCM (what Govornik
-    // returns). SAPI resamples to the output device for us.
+    // returns). SAPI resamples to the output device for us. (The two ignored
+    // arguments are the format the host would *prefer* - we don't care and
+    // always return our own; SAPI adapts.)
     STDMETHOD(GetOutputFormat)(const GUID*, const WAVEFORMATEX*,
                                GUID* pFmtId, WAVEFORMATEX** ppCoMemWfx) override
     {
@@ -141,6 +145,8 @@ public:
 };
 
 // ------------------------------------------------------------- class factory
+// COM's standard "how do I make one of these?" object. SAPI asks our DLL for
+// the factory (DllGetClassObject), then calls CreateInstance() to get a CEngine.
 class CFactory : public IClassFactory
 {
     LONG m_cRef = 1;
