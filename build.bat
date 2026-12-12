@@ -1,9 +1,13 @@
 @echo off
 REM Builds the sample SAPI engine (GovornikTTS.dll) and its registrar
-REM (GovornikRegister.exe), x64, using Visual Studio 2022.
+REM (GovornikRegister.exe), x64, using the newest Visual Studio with C++.
 setlocal
 set ROOT=%~dp0
-set VCVARS="C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvarsall.bat"
+REM vswhere ships with every Visual Studio 2017+ and finds the install.
+set VSWHERE="%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+set VCVARS=
+if exist %VSWHERE% for /f "usebackq delims=" %%i in (`%VSWHERE% -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VCVARS="%%i\VC\Auxiliary\Build\vcvarsall.bat"
+if not defined VCVARS set VCVARS="C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvarsall.bat"
 if not exist %VCVARS% (
     echo ERROR: vcvarsall.bat not found - edit this path to match your VS install.
     exit /b 1

@@ -11,9 +11,12 @@
 bool GovornikGet(const std::wstring& path, std::string& out);
 
 // POST a synthesis request (text + voice) and return the WAV bytes.
-// Govornik returns 16 kHz / 16-bit / mono PCM WAV.
+// Most Govornik voices return 16 kHz mono 16-bit PCM, but not all: some come
+// back at 22.05 or 44.1 kHz - so always look at the WAV header.
 bool GovornikSynth(const std::wstring& text, const std::wstring& voice,
                    std::vector<BYTE>& wavOut);
 
-// Point `pcm`/`len` at the "data" chunk (raw PCM) inside a WAVE buffer.
-bool ExtractWavePcm(const std::vector<BYTE>& wav, const BYTE** pcm, size_t* len);
+// Decodes a 16-bit PCM WAV into 16 kHz mono samples - the format the engine
+// promises SAPI in GetOutputFormat. Other rates are resampled, stereo is
+// mixed down. Returns false if it isn't a 16-bit PCM WAV.
+bool WavToPcm16k(const std::vector<BYTE>& wav, std::vector<short>& pcm);

@@ -1,5 +1,7 @@
 #include "Http.h"
 #include <winhttp.h>
+#include <mmsystem.h>   // WAVE_FORMAT_PCM
+#include <cmath>
 #pragma comment(lib, "winhttp.lib")
 
 // The one Govornik server this sample uses.
@@ -105,13 +107,45 @@ bool GovornikSynth(const std::wstring& text, const std::wstring& voice,
     return Request(L"POST", L"/", body, wavOut);
 }
 
-bool ExtractWavePcm(const std::vector<BYTE>& wav, const BYTE** pcm, size_t* len)
+// Resamples mono audio with a windowed-sinc filter. When downsampling it
+// also low-pass filters at the new Nyquist frequency, so 44.1 kHz input
+// doesn't fold high frequencies back as hiss.
+static std::vector<short> Resample(const std::vector<float>& in, double inRate, double outRate)
 {
-    *pcm = nullptr; *len = 0;
+    const double pi = 3.14159265358979323846;
+    const double ratio = outRate / inRate;
+    const double cutoff = (ratio < 1.0 ? ratio : 1.0) * 0.95;   // fraction of input Nyquist
+    const double half = 16.0 / cutoff;                           // kernel half-width (input samples)
+    std::vector<short> out((size_t)(in.size() * ratio));
+    for (size_t i = 0; i < out.size(); ++i)
+    {
+        const double t = i / ratio;                              // position in the input
+        double acc = 0, wsum = 0;
+        for (long long k = (long long)ceil(t - half); k <= (long long)floor(t + half); ++k)
+        {
+            if (k < 0 || k >= (long long)in.size()) continue;
+            const double x = k - t, sx = cutoff * x;
+            const double sinc = sx == 0 ? 1.0 : sin(pi * sx) / (pi * sx);
+            const double w = 0.42 + 0.5 * cos(pi * x / half) + 0.08 * cos(2 * pi * x / half); // Blackman
+            acc += in[(size_t)k] * sinc * w;
+            wsum += sinc * w;
+        }
+        const double v = wsum != 0 ? acc / wsum : 0;
+        out[i] = (short)(v > 32767 ? 32767 : v < -32768 ? -32768 : lround(v));
+    }
+    return out;
+}
+
+bool WavToPcm16k(const std::vector<BYTE>& wav, std::vector<short>& pcm)
+{
+    pcm.clear();
     const BYTE* p = wav.data();
     size_t n = wav.size();
     if (n < 12 || memcmp(p, "RIFF", 4) || memcmp(p + 8, "WAVE", 4)) return false;
 
+    // Walk the chunks: "fmt " says what the samples are, "data" holds them.
+    WORD tag = WAVE_FORMAT_PCM, channels = 1, bits = 16;
+    DWORD rate = 16000;
     size_t off = 12;
     while (off + 8 <= n)
     {
@@ -119,10 +153,34 @@ bool ExtractWavePcm(const std::vector<BYTE>& wav, const BYTE** pcm, size_t* len)
         memcpy(&chunk, p + off + 4, 4);
         size_t dataOff = off + 8;
         size_t take = (chunk <= n - dataOff) ? chunk : (n - dataOff);
-        if (!memcmp(p + off, "data", 4))
+        if (!memcmp(p + off, "fmt ", 4) && take >= 16)
         {
-            *pcm = p + dataOff; *len = take;
-            return take > 0;
+            memcpy(&tag, p + dataOff, 2);
+            memcpy(&channels, p + dataOff + 2, 2);
+            memcpy(&rate, p + dataOff + 4, 4);
+            memcpy(&bits, p + dataOff + 14, 2);
+        }
+        else if (!memcmp(p + off, "data", 4))
+        {
+            if ((tag != WAVE_FORMAT_PCM && tag != 0xFFFE) || bits != 16 || !channels || !rate)
+                return false;
+            const short* s = (const short*)(p + dataOff);
+            const size_t frames = take / 2 / channels;
+
+            // Mix down to mono.
+            std::vector<float> mono(frames);
+            for (size_t f = 0; f < frames; ++f)
+            {
+                int sum = 0;
+                for (WORD c = 0; c < channels; ++c) sum += s[f * channels + c];
+                mono[f] = (float)sum / channels;
+            }
+
+            if (rate == 16000)
+                for (float v : mono) pcm.push_back((short)lroundf(v));
+            else
+                pcm = Resample(mono, rate, 16000);
+            return !pcm.empty();
         }
         off = dataOff + take + (take & 1); // chunks are word-aligned
     }

@@ -25,7 +25,8 @@ static const CLSID CLSID_GovornikSample =
     { 0xd1923d82, 0x02fe, 0x4cde, { 0x9c, 0x45, 0x9e, 0xf2, 0xc0, 0x24, 0x0c, 0xc9 } };
 
 static HMODULE       g_hModule = nullptr;
-static volatile LONG g_cObjects = 0;
+static volatile LONG g_cObjects = 0;   // live engine objects
+static volatile LONG g_cLocks = 0;     // IClassFactory::LockServer count
 
 // -------------------------------------------------------------- the engine
 class CEngine : public ISpTTSEngine, public ISpObjectWithToken
@@ -76,8 +77,9 @@ public:
 
     // --- ISpTTSEngine ---
 
-    // Tell SAPI our native audio format: 16 kHz, 16-bit, mono PCM (what Govornik
-    // returns). SAPI resamples to the output device for us. (The two ignored
+    // Tell SAPI our audio format: 16 kHz, 16-bit, mono PCM (what most Govornik
+    // voices return; Speak converts the others). SAPI resamples to the output
+    // device for us. (The two ignored
     // arguments are the format the host would *prefer* - we don't care and
     // always return our own; SAPI adapts.)
     STDMETHOD(GetOutputFormat)(const GUID*, const WAVEFORMATEX*,
@@ -121,14 +123,24 @@ public:
         {
             if (site->GetActions() & SPVES_ABORT) break;      // host asked to stop
             if (!f->pTextStart || f->ulTextLen == 0) continue; // skip non-text
+            // Not every fragment is speech: for a bookmark (<bookmark>/<mark>)
+            // the text is the bookmark's *name*, and silence has nothing to
+            // say. Skip both, or the voice would read bookmark names aloud.
+            if (f->State.eAction == SPVA_Bookmark ||
+                f->State.eAction == SPVA_Silence) continue;
 
             std::wstring text(f->pTextStart, f->ulTextLen);
 
             std::vector<BYTE> wav;
             if (!GovornikSynth(text, voice, wav)) continue;    // network error -> skip
 
-            const BYTE* pcm; size_t len;
-            if (!ExtractWavePcm(wav, &pcm, &len)) continue;
+            // Decode to the format we promised SAPI in GetOutputFormat. SAPI
+            // trusts that promise: audio at any other rate would play too
+            // slow or too fast.
+            std::vector<short> pcm;
+            if (!WavToPcm16k(wav, pcm)) continue;
+            const BYTE* bytes = (const BYTE*)pcm.data();
+            const size_t len = pcm.size() * sizeof(short);
 
             // Hand the PCM to SAPI in small chunks, honoring an abort request.
             const size_t CHUNK = 4096;
@@ -137,7 +149,7 @@ public:
                 if (site->GetActions() & SPVES_ABORT) return S_OK;
                 ULONG n = (ULONG)((len - off < CHUNK) ? (len - off) : CHUNK);
                 ULONG written = 0;
-                if (FAILED(site->Write(pcm + off, n, &written))) return E_FAIL;
+                if (FAILED(site->Write(bytes + off, n, &written))) return E_FAIL;
             }
         }
         return S_OK;
@@ -170,7 +182,12 @@ public:
         e->Release();
         return hr;
     }
-    STDMETHOD(LockServer)(BOOL) override { return S_OK; }
+    // A client can pin the DLL in memory while it holds no objects.
+    STDMETHOD(LockServer)(BOOL lock) override
+    {
+        if (lock) InterlockedIncrement(&g_cLocks); else InterlockedDecrement(&g_cLocks);
+        return S_OK;
+    }
 };
 
 // ------------------------------------------------------------- DLL exports
@@ -188,7 +205,7 @@ STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void** ppv)
 
 STDAPI DllCanUnloadNow()
 {
-    return g_cObjects == 0 ? S_OK : S_FALSE;
+    return (g_cObjects == 0 && g_cLocks == 0) ? S_OK : S_FALSE;
 }
 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID)

@@ -6,7 +6,7 @@ sample anywhere — so this is that sample. It's backed by the free Slovenian
 [Govornik](https://govornik.eu) synthesizer, but the SAPI parts are the point and
 apply to any backend.
 
-The whole thing is ~300 lines across three source files.
+The whole thing is ~600 lines of commented C++ across four source files.
 
 ## What a SAPI voice actually is
 
@@ -34,7 +34,8 @@ audio and hand it to the "site" SAPI gives you. That's it.
 src/GovornikEngine.cpp   the engine: ISpTTSEngine + ISpObjectWithToken,
                          the class factory, and the DLL exports  <- the lesson
 src/GovornikEngine.def   exports DllGetClassObject / DllCanUnloadNow
-src/Http.h / Http.cpp    tiny WinHTTP client for the Govornik API + WAV parsing
+src/Http.h / Http.cpp    tiny WinHTTP client for the Govornik API + WAV
+                         decoding to 16 kHz mono
 src/GovornikRegister.cpp the registrar exe: writes the CLSID + voice tokens,
                          and removes them again with --remove
 build.bat                builds both, x64
@@ -45,7 +46,8 @@ linked statically (`/MT`), so the outputs are self-contained.
 
 ## Build
 
-Requires **Visual Studio 2022** (C++ workload) + the Windows 10/11 SDK. Then:
+Requires **Visual Studio 2022 or newer** (C++ workload) + the Windows 10/11 SDK.
+`build.bat` finds the install itself. Then:
 
 ```bat
 build.bat
@@ -86,13 +88,16 @@ $s.Speak("Pozdravljen iz preprostega primera.")
 
 ## How the code maps to the flow
 
-- `CEngine::GetOutputFormat` → declares 16 kHz / 16-bit / mono PCM (what Govornik
-  returns; SAPI resamples to the device).
+- `CEngine::GetOutputFormat` → declares 16 kHz / 16-bit / mono PCM (SAPI
+  resamples to the device). SAPI takes this literally, so `Speak` must deliver
+  exactly that format.
 - `CEngine::SetObjectToken` → stores the token; `Speak` reads `GovornikVoice`
   from it to know which voice to request.
 - `CEngine::Speak` → for each text fragment: `GovornikSynth()` POSTs to the
-  server, `ExtractWavePcm()` finds the PCM, and `site->Write()` streams it to
-  SAPI (checking `GetActions()` for an abort).
+  server, `WavToPcm16k()` decodes the WAV into the promised format, and
+  `site->Write()` streams it to SAPI (checking `GetActions()` for an abort).
+  Bookmark and silence fragments are skipped: a bookmark's "text" is its name,
+  which must not be read aloud.
 - `GovornikRegister.cpp` → the registry side: `Register()` writes the CLSID and
   tokens; `Remove()` deletes them.
 
@@ -101,7 +106,7 @@ $s.Speak("Pozdravljen iz preprostega primera.")
 This is the *minimum* that works. A production engine would typically add:
 
 - **Word-boundary / bookmark events** (`site->AddEvents`) so hosts highlight
-  text as it's spoken.
+  text as it's spoken. (This sample skips bookmarks rather than reporting them.)
 - **Rate / pitch / volume** handling (`site->GetRate/GetVolume`, or backend
   effects).
 - **Server failover, retries, and audio caching** for robustness/latency.
@@ -114,6 +119,10 @@ This is the *minimum* that works. A production engine would typically add:
 Each is a small addition on top of this skeleton.
 
 ## Notes
+
+- Not every Govornik voice returns 16 kHz: some (e.g. the `*-test` voices)
+  return 22.05 or 44.1 kHz. Passing that through unchanged would play it slowed
+  down and deep, which is why `WavToPcm16k()` reads the WAV header and resamples.
 
 - Govornik is a free public API for Slovenian TTS. For real projects, register a
   free `source` id at <https://govornik.eu/prijava-projekta/> and set it in
